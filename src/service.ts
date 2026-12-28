@@ -10,7 +10,7 @@ import {
   type GatewaySettings,
 } from './config.ts';
 import { GatewayDb, type AttemptUsageRow, type LogRow } from './db.ts';
-import { GatewayEngine, type ExecMeta, type ExecResult } from './engine.ts';
+import { GatewayEngine, type ExecMeta, type ExecResult, type HtmlFetch } from './engine.ts';
 import { KeyManager, keyFingerprint } from './keys.ts';
 import {
   listProviderDefinitions,
@@ -32,6 +32,7 @@ export class ApiError extends Error {
 export interface GatewayServiceOptions {
   home?: string;
   fetchImpl?: typeof fetch;
+  htmlFetch?: HtmlFetch;
   lookup?: DnsLookup;
   now?: () => number;
   autoSync?: boolean;
@@ -131,6 +132,7 @@ export class GatewayService {
       keys: this.keys,
       quota: this.quota,
       fetchImpl: options.fetchImpl,
+      htmlFetch: options.htmlFetch,
       lookup: options.lookup,
       now: this.now,
     });

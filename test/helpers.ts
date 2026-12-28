@@ -104,6 +104,7 @@ export interface GatewayHarness {
 export async function startGateway(options: {
   config?: Partial<Omit<GatewayConfig, 'settings'>> & { settings?: Partial<GatewaySettings> };
   mock?: MockHandler;
+  htmlFetch?: (url: string, signal?: AbortSignal) => Promise<string>;
   lookup?: (hostname: string) => Promise<string[]>;
   now?: () => number;
   legacyLogs?: { ts: number; q: string; ms: number; ok: number; attempts: string }[];
@@ -145,6 +146,9 @@ export async function startGateway(options: {
   }
   const service = new GatewayService({
     home,
+    htmlFetch: options.htmlFetch ?? (async () => {
+      throw new Error('htmlFetch not configured in test');
+    }),
     lookup: options.lookup ?? (async () => ['93.184.216.34']),
     now: options.now,
     autoSync: false,

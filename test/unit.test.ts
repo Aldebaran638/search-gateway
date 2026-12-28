@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { assessMarkdown, extractHtmlDocument } from '../src/document.ts';
 import { checkPublicUrlSyntax, isPublicIp, PublicUrlError, assertPublicUrl } from '../src/security.ts';
 import { keyFingerprint } from '../src/keys.ts';
 import { startGateway } from './helpers.ts';
@@ -30,6 +31,14 @@ test('公开网址校验：拒绝内网、凭据、敏感参数与非标准端�
   }
   assert.equal(checkPublicUrlSyntax('https://docs.python.org/3/?lang=en&page=2'), 'https://docs.python.org/3/?lang=en&page=2');
   assert.equal(checkPublicUrlSyntax('http://example.com/article'), 'http://example.com/article');
+  assert.equal(
+    checkPublicUrlSyntax('https://github.com/search?q=deepseek+computer+use+harness&type=repositories'),
+    'https://github.com/search?q=deepseek+computer+use+harness&type=repositories',
+  );
+  assert.equal(
+    checkPublicUrlSyntax('https://example.org/search?query=%E6%B5%8B%E8%AF%95&page=1'),
+    'https://example.org/search?query=%E6%B5%8B%E8%AF%95&page=1',
+  );
 
   await assert.rejects(
     () => assertPublicUrl('https://example.org', async () => ['192.168.1.2']),
@@ -79,6 +88,33 @@ test('IP 分类：公网单播可通过，私网与保留段拒绝', () => {
   ]) {
     assert.equal(isPublicIp(ip), false, ip);
   }
+});
+
+test('正文提取：Readability 过滤导航页脚，结构化 FAQ 可降级，导航壳可被识别', () => {
+  const articleHtml = `<!doctype html><html><head><title>Microsoft Learn | Install</title></head><body>
+  <header><nav><a href="/">Home</a><a href="/learn">Learn</a><a href="/training">Training</a></nav></header>
+  <main><article><h1>Install the SDK</h1>
+  <p>Run the installer and wait for the package to finish downloading. This paragraph explains the required setup steps in detail.</p>
+  <p>After installation, verify the version command and then continue to the configuration section for the next steps.</p>
+  <pre><code>npm install example-sdk</code></pre></article></main>
+  <footer><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer></body></html>`;
+  const article = extractHtmlDocument(articleHtml, 'https://learn.microsoft.com/example');
+  assert.ok(article);
+  assert.equal(article.mode, 'readability');
+  assert.equal(article.markdown.includes('Install the SDK'), true);
+  assert.equal(article.markdown.includes('npm install example-sdk'), true);
+  assert.equal(article.markdown.includes('Privacy'), false);
+
+  const faqHtml = `<!doctype html><html><head><title>Steam FAQ</title>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How do I install the game?","acceptedAnswer":{"@type":"Answer","text":"Open your library and choose Install."}}]}</script>
+  </head><body><nav><a href="/">Home</a></nav><main><p>Help center</p></main></body></html>`;
+  const faq = extractHtmlDocument(faqHtml, 'https://help.example.com/faq');
+  assert.ok(faq);
+  assert.equal(faq.markdown.includes('How do I install the game?'), true);
+  assert.equal(faq.markdown.includes('Open your library and choose Install.'), true);
+
+  assert.equal(assessMarkdown('[Home](https://example.org)\n[Sign in](https://example.org/login)\n[Privacy](https://example.org/privacy)').shell, true);
+  assert.equal(assessMarkdown('A complete article paragraph. '.repeat(20)).shell, false);
 });
 
 test('初始化迁移：先备份配置和旧日志，保留密钥与历史记录', async () => {

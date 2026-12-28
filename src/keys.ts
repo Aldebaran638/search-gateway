@@ -45,20 +45,23 @@ export function keyFingerprint(key: string): string {
   return createHash('sha256').update(key).digest('hex').slice(0, 10);
 }
 
-function parseRetryAfter(value: string | null, fallback: number): number {
-  if (value) {
-    const trimmed = value.trim();
-    if (/^\d+$/.test(trimmed)) {
-      const seconds = Number(trimmed);
-      if (Number.isFinite(seconds)) return Math.min(86400, Math.max(0, seconds));
-    }
-    const date = Date.parse(trimmed);
-    if (!Number.isNaN(date)) {
-      const seconds = Math.ceil((date - Date.now()) / 1000);
-      return Math.min(86400, Math.max(0, seconds));
-    }
+export function parseRetryAfterSeconds(value: string | null, now = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds)) return Math.min(86400, Math.max(0, seconds));
   }
-  return fallback;
+  const date = Date.parse(trimmed);
+  if (!Number.isNaN(date)) {
+    const seconds = Math.ceil((date - now) / 1000);
+    return Math.min(86400, Math.max(0, seconds));
+  }
+  return undefined;
+}
+
+function parseRetryAfter(value: string | null, fallback: number, now: number): number {
+  return parseRetryAfterSeconds(value, now) ?? fallback;
 }
 
 export class KeyManager {
@@ -155,7 +158,7 @@ export class KeyManager {
       waitSeconds = settings.quotaExhaustedSeconds;
     } else if (status === 429) {
       nextStatus = 'rate';
-      waitSeconds = parseRetryAfter(headers.get('retry-after'), settings.cooldownRateSeconds);
+      waitSeconds = parseRetryAfter(headers.get('retry-after'), settings.cooldownRateSeconds, now);
     } else if (status >= 500) {
       nextStatus = 'network';
       waitSeconds = settings.cooldownNetworkSeconds;

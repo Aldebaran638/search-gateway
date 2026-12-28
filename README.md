@@ -64,7 +64,7 @@ Content-Type: application/json
 
 - `attempts` 为 `[渠道, Key 指纹, HTTP 状态码]`，网络异常为 `0`。
 - 查询词去空白后需 1–1000 字；参数无效或上游返回 400 时返回 `400`。
-- 全部渠道失败或未配置可用渠道时返回 `503`，包含 `error` 与 `attempts`。
+- 失败响应统一包含 `error`（可读原因）、`code`（机器码）、`retryable`、可选 `retryAfterSeconds` 与 `attempts`。常见状态：参数/上游拒绝 `400`、限流 `429`、超时 `504`、渠道/网络/配置异常 `503`；不会返回渠道名或 Key。
 
 ### `POST /v1/fetch`
 
@@ -85,7 +85,9 @@ Content-Type: application/json
 - `page`（从 1 开始）、`page_size`（或 `pageSize`）：按字符分页，响应增加 `page`（页码、页大小、总页数、总字符、上一页/下一页）与分页后的 `markdown`。
 - `keyword`：在完整正文中定位关键词，响应增加 `matches`（偏移、行、列、片段，最多 100 条）与 `keyword`。
 
-公开网页校验失败返回 `400`；抓取失败返回 `503`。正文默认最多 120000 字符，可在设置中调整。
+公开网页校验失败返回 `400`；失败响应同样包含 `error`、`code`、`retryable`、可选 `retryAfterSeconds` 与 `attempts`（限流 `429`、超时 `504`、其他失败 `503`）。
+常见查询参数允许 `q`、`query`、`search`、`type` 等安全名称与公开搜索词值，敏感或未知参数仍拒绝并返回具体原因。
+当上游只返回导航/页脚、空正文或超时时，网关会用固定公网解析直连页面 HTML，按 Readability 正文、JSON-LD FAQ、可见正文顺序降级提取；日志中的 `provider` 记为 `direct`，`attempts` 追加 `["direct", null, 200]`。正文默认最多 120000 字符，可在设置中调整。
 
 ### 兼容别名
 

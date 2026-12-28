@@ -3,7 +3,10 @@ import { createGateway, GatewayError, ProviderError } from 'search2ai/core';
 import type { Cache, CrawlResponse, ProviderWarning, SearchResponse } from 'search2ai/core';
 import type { GatewayConfig } from './config.ts';
 import type { AttemptRecord, GatewayDb } from './db.ts';
-import type { KeyManager } from './keys.ts';
+import { fetchPublicHtml } from './direct-fetch.ts';
+import { assessMarkdown, extractHtmlDocument } from './document.ts';
+import { classifyProviderFailure, failureStatus, publicFailureBody, type FailureCode, type FailureInfo } from './failure.ts';
+import { parseRetryAfterSeconds, type KeyManager } from './keys.ts';
 import { cleanMarkdown, findKeywordMatches, paginateMarkdown, type KeywordMatch, type PageInfo } from './markdown.ts';
 import {
   applyProviderAuth,
@@ -19,7 +22,10 @@ interface RequestContext {
   op: 'search' | 'fetch';
   controller: AbortController;
   stoppedBy400: boolean;
+  retryAfterSeconds?: number;
 }
+
+export type HtmlFetch = (url: string, signal?: AbortSignal) => Promise<string>;
 
 class SqliteCache implements Cache {
   private readonly db: GatewayDb;
@@ -81,6 +87,7 @@ export interface GatewayEngineOptions {
   keys: KeyManager;
   quota: QuotaSyncer;
   fetchImpl?: typeof fetch;
+  htmlFetch?: HtmlFetch;
   lookup?: DnsLookup;
   now?: () => number;
 }
@@ -104,6 +111,7 @@ export class GatewayEngine {
   private readonly keys: KeyManager;
   private readonly quota: QuotaSyncer;
   private readonly baseFetch: typeof fetch;
+  private readonly htmlFetch: HtmlFetch;
   private readonly lookup: DnsLookup;
   private readonly now: () => number;
   private readonly requestContext = new AsyncLocalStorage<RequestContext>();
@@ -116,6 +124,10 @@ export class GatewayEngine {
     this.quota = options.quota;
     this.baseFetch = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.lookup = options.lookup ?? defaultDnsLookup;
+    this.htmlFetch =
+      options.htmlFetch ??
+      ((url, signal) =>
+        fetchPublicHtml(url, this.lookup, { timeoutMs: this.getConfig().settings.timeoutMs, signal }).then((result) => result.html));
     this.now = options.now ?? Date.now;
     this.gateway = this.buildGateway();
   }
@@ -219,6 +231,12 @@ export class GatewayEngine {
       const durationMs = Math.max(0, this.now() - started);
       const status = response.status;
       this.keys.recordResponse(def.name, candidate.keyId, status, response.headers, settings);
+      if (ctx && (status === 429 || status >= 500) && response.headers.has('retry-after')) {
+        const retryAfter = parseRetryAfterSeconds(response.headers.get('retry-after'), this.now());
+        if (retryAfter !== undefined) {
+          ctx.retryAfterSeconds = Math.max(ctx.retryAfterSeconds ?? 0, retryAfter);
+        }
+      }
       ctx?.attempts.push({
         provider: def.name,
         keyId: candidate.keyId,
@@ -295,14 +313,15 @@ export class GatewayEngine {
 
   async executeSearch(queryInput: unknown): Promise<ExecResult> {
     const started = this.now();
-    if (typeof queryInput !== 'string') {
+    const invalidQuery = (message: string): ExecResult => {
+      const failure: FailureInfo = { code: 'invalid_query', message, retryable: false };
       return {
         status: 400,
-        body: {},
+        body: publicFailureBody(failure, []),
         meta: {
           status: 400,
           ok: false,
-          error: '查询词无效',
+          error: message,
           attempts: [],
           logId: null,
           durationMs: 0,
@@ -311,25 +330,10 @@ export class GatewayEngine {
           warnings: [],
         },
       };
-    }
+    };
+    if (typeof queryInput !== 'string') return invalidQuery('查询词无效');
     const query = queryInput.trim();
-    if (!query || query.length > 1000) {
-      return {
-        status: 400,
-        body: {},
-        meta: {
-          status: 400,
-          ok: false,
-          error: '查询词长度需在 1–1000 字之间',
-          attempts: [],
-          logId: null,
-          durationMs: 0,
-          provider: null,
-          cached: false,
-          warnings: [],
-        },
-      };
-    }
+    if (!query || query.length > 1000) return invalidQuery('查询词长度需在 1–1000 字之间');
     const controller = new AbortController();
     const context: RequestContext = {
       attempts: [],
@@ -390,9 +394,17 @@ export class GatewayEngine {
         },
       };
     }
-    const lastStatus = context.attempts.length ? context.attempts[context.attempts.length - 1].status : 0;
-    const status = error instanceof GatewayError && error.status === 400 ? 400 : lastStatus === 400 ? 400 : 503;
-    const message = '搜索失败';
+    const failure = classifyProviderFailure({
+      op: 'search',
+      error,
+      warnings,
+      attempts: context.attempts,
+      retryAfterSeconds: context.retryAfterSeconds,
+      defaultRateSeconds: config.settings.cooldownRateSeconds,
+      stoppedBy400: context.stoppedBy400,
+    });
+    const status = failureStatus(failure.code);
+    const detail = context.stoppedBy400 ? '上游返回 400，已停止请求' : errorMessage(error ?? '无可用搜索渠道');
     const provider = context.attempts.length ? context.attempts[context.attempts.length - 1].provider : null;
     const logId = this.log({
       ts: this.now(),
@@ -404,17 +416,17 @@ export class GatewayEngine {
       provider,
       cached: false,
       resultCount: null,
-      error: context.stoppedBy400 ? '上游返回 400，已停止请求' : errorMessage(error ?? '无可用搜索渠道'),
+      error: detail,
       attempts: context.attempts,
       retentionDays: config.settings.logRetentionDays,
     });
     return {
       status,
-      body: { error: message, attempts: tuples(context.attempts) },
+      body: publicFailureBody(failure, tuples(context.attempts)),
       meta: {
         status,
         ok: false,
-        error: context.stoppedBy400 ? '上游返回 400，已停止请求' : errorMessage(error ?? '无可用搜索渠道'),
+        error: detail,
         attempts: context.attempts,
         logId,
         durationMs,
@@ -428,43 +440,46 @@ export class GatewayEngine {
   async executeFetch(urlInput: unknown, options: FetchOptions = {}): Promise<FetchMeta & { body: Record<string, unknown> }> {
     const started = this.now();
     const config = this.getConfig();
-    const fail = (status: number, error: string): FetchMeta & { body: Record<string, unknown> } => ({
-      status,
-      ok: false,
-      error,
-      attempts: [],
-      logId: null,
-      durationMs: Math.max(0, this.now() - started),
-      provider: null,
-      cached: false,
-      warnings: [],
-      resultCount: null,
-      body: {},
-    });
+    const invalid = (code: FailureCode, message: string): FetchMeta & { body: Record<string, unknown> } => {
+      const failure: FailureInfo = { code, message, retryable: false };
+      return {
+        status: failureStatus(code),
+        ok: false,
+        error: message,
+        attempts: [],
+        logId: null,
+        durationMs: Math.max(0, this.now() - started),
+        provider: null,
+        cached: false,
+        warnings: [],
+        resultCount: null,
+        body: publicFailureBody(failure, []),
+      };
+    };
     if (
       options.page !== undefined &&
       (!Number.isInteger(options.page) || options.page < 1)
     ) {
-      return fail(400, '页码无效');
+      return invalid('invalid_request', '页码无效');
     }
     if (
       options.pageSize !== undefined &&
       (!Number.isInteger(options.pageSize) || options.pageSize < 1 || options.pageSize > 500000)
     ) {
-      return fail(400, '分页大小无效');
+      return invalid('invalid_request', '分页大小无效');
     }
     if (
       options.keyword !== undefined &&
       (typeof options.keyword !== 'string' || options.keyword.length < 1 || options.keyword.length > 100)
     ) {
-      return fail(400, '关键词长度需在 1–100 字之间');
+      return invalid('invalid_request', '关键词长度需在 1–100 字之间');
     }
     let url: string;
     try {
       url = await assertPublicUrl(urlInput, this.lookup);
     } catch (caught) {
       const message = caught instanceof PublicUrlError ? caught.message : '公开网页校验失败';
-      return fail(400, message);
+      return invalid('blocked_url', message);
     }
     const controller = new AbortController();
     const context: RequestContext = {
@@ -487,65 +502,97 @@ export class GatewayEngine {
     }
     const durationMs = Math.max(0, this.now() - started);
     const target = url.split('?')[0];
-    if (response) {
-      const markdown = cleanMarkdown(response.content ?? '', config.settings.maxMarkdownChars);
-      if (markdown) {
-        const cached = response.cached === true;
-        const provider = response.provider || null;
-        const body: Record<string, unknown> = {};
-        let pageInfo: PageInfo | undefined;
-        if (options.page !== undefined || options.pageSize !== undefined) {
-          const pageSize = options.pageSize ?? config.settings.fetchPageSize;
-          const paged = paginateMarkdown(markdown, options.page ?? 1, pageSize);
-          body.markdown = paged.markdown;
-          body.page = paged.pageInfo;
-          pageInfo = paged.pageInfo;
-        } else {
-          body.markdown = markdown;
+    const upstreamAttempts = context.attempts.slice();
+    let markdown = response ? cleanMarkdown(response.content ?? '', config.settings.maxMarkdownChars) : '';
+    let provider = response?.provider || null;
+    let cached = response?.cached === true;
+
+    // Providers sometimes return only navigation/footer or time out on public pages.
+    // Fall back to a direct, DNS-pinned HTML fetch and Readability-style extraction.
+    if (!markdown || assessMarkdown(markdown).shell) {
+      let directMarkdown = '';
+      try {
+        const html = await this.htmlFetch(url, controller.signal);
+        const extracted = extractHtmlDocument(html, url);
+        if (extracted) directMarkdown = cleanMarkdown(extracted.markdown, config.settings.maxMarkdownChars);
+      } catch {
+        /* 直连只做降级，失败时保留上游结果或原始错误 */
+      }
+      if (directMarkdown) {
+        const directScore = assessMarkdown(directMarkdown).score;
+        const providerScore = markdown ? assessMarkdown(markdown).score : -1;
+        if (!markdown || directScore > providerScore) {
+          context.attempts.push({ provider: 'direct', keyId: null, status: 200, durationMs: 0 });
+          markdown = directMarkdown;
+          provider = 'direct';
+          cached = false;
         }
-        let matches: KeywordMatch[] | undefined;
-        if (options.keyword !== undefined) {
-          matches = findKeywordMatches(markdown, options.keyword, 100);
-          body.matches = matches;
-          body.keyword = options.keyword;
-        }
-        body.attempts = tuples(context.attempts);
-        const logId = this.log({
-          ts: this.now(),
-          op: 'fetch',
-          target,
-          status: 200,
-          ok: true,
-          durationMs,
-          provider,
-          cached,
-          resultCount: markdown.length,
-          error: null,
-          attempts: context.attempts,
-          retentionDays: config.settings.logRetentionDays,
-        });
-        return {
-          status: 200,
-          ok: true,
-          error: null,
-          attempts: context.attempts,
-          logId,
-          durationMs,
-          provider,
-          cached,
-          warnings,
-          pageInfo,
-          matches,
-          keyword: options.keyword,
-          resultCount: markdown.length,
-          body,
-        };
       }
     }
-    const lastStatus = context.attempts.length ? context.attempts[context.attempts.length - 1].status : 0;
-    const status = error instanceof GatewayError && error.status === 400 ? 400 : lastStatus === 400 ? 400 : 503;
-    const timeoutDetail = errorMessage(error ?? '正文为空');
-    const provider = context.attempts.length ? context.attempts[context.attempts.length - 1].provider : null;
+
+    if (markdown) {
+      const body: Record<string, unknown> = {};
+      let pageInfo: PageInfo | undefined;
+      if (options.page !== undefined || options.pageSize !== undefined) {
+        const pageSize = options.pageSize ?? config.settings.fetchPageSize;
+        const paged = paginateMarkdown(markdown, options.page ?? 1, pageSize);
+        body.markdown = paged.markdown;
+        body.page = paged.pageInfo;
+        pageInfo = paged.pageInfo;
+      } else {
+        body.markdown = markdown;
+      }
+      let matches: KeywordMatch[] | undefined;
+      if (options.keyword !== undefined) {
+        matches = findKeywordMatches(markdown, options.keyword, 100);
+        body.matches = matches;
+        body.keyword = options.keyword;
+      }
+      body.attempts = tuples(context.attempts);
+      const logId = this.log({
+        ts: this.now(),
+        op: 'fetch',
+        target,
+        status: 200,
+        ok: true,
+        durationMs,
+        provider,
+        cached,
+        resultCount: markdown.length,
+        error: null,
+        attempts: context.attempts,
+        retentionDays: config.settings.logRetentionDays,
+      });
+      return {
+        status: 200,
+        ok: true,
+        error: null,
+        attempts: context.attempts,
+        logId,
+        durationMs,
+        provider,
+        cached,
+        warnings,
+        pageInfo,
+        matches,
+        keyword: options.keyword,
+        resultCount: markdown.length,
+        body,
+      };
+    }
+    const failure: FailureInfo = response
+      ? { code: 'empty_content', message: '未提取到网页正文', retryable: false }
+      : classifyProviderFailure({
+          op: 'fetch',
+          error,
+          warnings,
+          attempts: upstreamAttempts,
+          retryAfterSeconds: context.retryAfterSeconds,
+          defaultRateSeconds: config.settings.cooldownRateSeconds,
+        });
+    const status = failureStatus(failure.code);
+    const detail = response ? '正文为空' : errorMessage(error ?? '正文为空');
+    const lastProvider = context.attempts.length ? context.attempts[context.attempts.length - 1].provider : null;
     const logId = this.log({
       ts: this.now(),
       op: 'fetch',
@@ -553,25 +600,25 @@ export class GatewayEngine {
       status,
       ok: false,
       durationMs,
-      provider,
+      provider: lastProvider,
       cached: false,
       resultCount: null,
-      error: timeoutDetail,
+      error: detail,
       attempts: context.attempts,
       retentionDays: config.settings.logRetentionDays,
     });
     return {
       status,
       ok: false,
-      error: timeoutDetail,
+      error: detail,
       attempts: context.attempts,
       logId,
       durationMs,
-      provider,
+      provider: lastProvider,
       cached: false,
       warnings,
       resultCount: null,
-      body: { error: '抓取失败', attempts: tuples(context.attempts) },
+      body: publicFailureBody(failure, tuples(context.attempts)),
     };
   }
 }

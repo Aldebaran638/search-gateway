@@ -14,9 +14,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "jsdom": "31.3.0",
     "search2ai": "0.3.2"
   },
   "devDependencies": {
+    "@types/jsdom": "30.0.0",
     "@types/node": "^22.18.0",
     "typescript": "^5.9.0"
   }

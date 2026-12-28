@@ -10,8 +10,8 @@ export class PublicUrlError extends Error {
 }
 
 const SENSITIVE_PATH = /(?:token|secret|signature|password|passwd|credential|session|authorization|api[-_]?key|bearer|\/private\/)/i;
-const ALLOWED_QUERY_NAMES = new Set(['id', 'v', 'page', 'lang', 'version', 'p']);
-const QUERY_VALUE = /^[a-zA-Z0-9_.-]{1,64}$/;
+const ALLOWED_QUERY_NAMES = new Set(['id', 'v', 'page', 'lang', 'version', 'p', 'q', 'query', 'search', 'type']);
+const QUERY_VALUE = /^[\p{L}\p{N}\s_.:+\-]{1,200}$/u;
 const DOMAIN_NAME = /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/;
 const LOCAL_SUFFIXES = ['.local', '.internal', '.localhost', '.lan', '.home', '.arpa', '.onion'];
 
@@ -150,8 +150,8 @@ export function checkPublicUrlSyntax(value: unknown): string {
       if (index <= 0) throw new PublicUrlError('查询参数格式无效');
       const name = decodeComponent(part.slice(0, index));
       const val = decodeComponent(part.slice(index + 1));
-      if (!ALLOWED_QUERY_NAMES.has(name)) throw new PublicUrlError('不允许的查询参数');
-      if (!QUERY_VALUE.test(val)) throw new PublicUrlError('查询参数值无效');
+      if (!ALLOWED_QUERY_NAMES.has(name)) throw new PublicUrlError(`不允许的查询参数：${name}`);
+      if (!QUERY_VALUE.test(val)) throw new PublicUrlError(`查询参数值无效：${name}`);
     }
   }
   return value;
