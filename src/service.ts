@@ -1,4 +1,5 @@
 import {
+  configHome,
   configPath,
   DEFAULT_SETTINGS,
   loadConfig,
@@ -111,7 +112,7 @@ export class GatewayService {
 
   constructor(options: GatewayServiceOptions = {}) {
     registerDefaultProviders();
-    this.home = options.home ?? process.env.SEARCH_GATEWAY_HOME ?? `${process.env.HOME}/.config/search-gateway`;
+    this.home = configHome(options.home);
     this.now = options.now ?? Date.now;
     this.autoSync = options.autoSync !== false;
     const loaded = loadConfig(this.home);

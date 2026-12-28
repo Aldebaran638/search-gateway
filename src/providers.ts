@@ -29,7 +29,7 @@ export function providerAdminBaseUrl(name: string, config: GatewayConfig): strin
   const def = providerDefinition(name);
   if (!def) return undefined;
   const opts: ProviderOptions | undefined = config.provider_options?.[name];
-  return (opts?.admin_base_url ?? opts?.base_url ?? def.defaultAdminBaseUrl ?? def.defaultBaseUrl)?.replace(/\/+$/, '');
+  return (opts?.admin_base_url ?? def.defaultAdminBaseUrl ?? opts?.base_url ?? def.defaultBaseUrl)?.replace(/\/+$/, '');
 }
 
 export function applyProviderAuth(
