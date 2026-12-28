@@ -1,4 +1,5 @@
 """Loopback-only personal search gateway. Python 3.10+."""
+import extract
 import hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,7 +19,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
 
-def call(name, key, query=None):
+def call(name, key, query=None, *, document=None):
     headers = {'Content-Type':'application/json','Accept':'application/json'}
     data = None
     url = URL[name]
@@ -36,7 +37,10 @@ def call(name, key, query=None):
             args = {'query':query,'max_results':5}
             if query is None:
                 url = 'https://api.tavily.com/usage'
-        if query is not None:
+        if document is not None:
+            url,args = extract.payload(name,document)
+            data = json.dumps(args).encode()
+        elif query is not None:
             data = json.dumps(args).encode()
     try:
         with build_opener(NoRedirect).open(Request(url,data,headers),timeout=10) as response:
@@ -103,11 +107,16 @@ def periodic():
         except Exception: print('Quota sync failed',flush=True)
         time.sleep(60)
 
-def search(query):
+def route(query, *, operation="search"):
     c = config()
     start = time.monotonic()
     attempts = []
-    for name,keys in c['channels'].items():
+    fetching = operation=='fetch'
+    names = c.get('fetch_order',extract.PROVIDERS) if fetching else c['channels']
+    if fetching: extract.public_url(query)
+    for name in names:
+        keys = c['channels'][name]
+        if fetching and name in c.get('fetch_off',[]): continue
         if name in c.get('off',[]): continue
         with LOCK:
             ordered = sorted(keys,key=lambda k:state(k).get('used',0))
@@ -116,9 +125,15 @@ def search(query):
                 s = state(key)
                 if s['retry']>time.time(): continue
                 s['used'] = time.time()
-            code,b,h = call(name,key,query)
+            if fetching:
+                code,b,h = call(name,key,document=query)
+            else:
+                code,b,h = call(name,key,query)
             results = []
-            if code==200:
+            if fetching and code==200:
+                text = extract.markdown(name,b)
+                if not text: code=422
+            elif code==200:
                 try:
                     rows = (b['web'] if name=='brave' else b)['results']
                     for r in rows:
@@ -126,7 +141,7 @@ def search(query):
                         results.append(dict(title=r.get('title'),url=r['url'],snippet=text[:1200]))
                 except (KeyError,TypeError,AttributeError): code=502
             with LOCK:
-                record(key,code,h)
+                if not fetching or code not in (400,404,422): record(key,code,h)
                 if name=='brave' and h.get('X-RateLimit-Remaining'):
                     s.update(quota='限流窗口剩余 '+h['X-RateLimit-Remaining'],reset=h.get('X-RateLimit-Reset'),at=int(time.time()))
                 attempts.append([name,s['id'],code])
@@ -134,14 +149,16 @@ def search(query):
                 if name=='tavily' or (name=='exa' and c.get('exa_service')):
                     threading.Thread(target=refresh,daemon=True).start()
                 break
+            if fetching and code in (400,404,422): break
             if code==400: break
-        if attempts and attempts[-1][-1] in (200,400): break
+        if attempts and (attempts[-1][-1]==200 or (not fetching and attempts[-1][-1]==400)): break
     ok = bool(attempts and attempts[-1][-1]==200)
     with LOCK, db:
-        db.execute('insert into logs values(?,?,?,?,?)',(int(time.time()),query,int((time.monotonic()-start)*1000),ok,json.dumps(attempts)))
+        db.execute('insert into logs values(?,?,?,?,?)',(int(time.time()),'[fetch] '+query.split('?')[0] if fetching else '[search] '+query,int((time.monotonic()-start)*1000),ok,json.dumps(attempts)))
         db.execute('delete from logs where ts < unixepoch()-604800')
+    if ok and fetching: return 200,dict(markdown=text,attempts=attempts)
     if ok: return 200,dict(provider=name,results=results,attempts=attempts)
-    return (400 if attempts and attempts[-1][-1]==400 else 503),dict(error='搜索失败',attempts=attempts)
+    return (400 if attempts and attempts[-1][-1]==400 else 503),dict(error='抓取失败' if fetching else '搜索失败',attempts=attempts)
 
 def admin(action,p):
     with LOCK:
@@ -151,10 +168,16 @@ def admin(action,p):
         if action=='status':
             logs = db.execute('select * from logs order by rowid desc limit 30').fetchall()
             today = db.execute("select count(*),sum(ok) from logs where date(ts,'unixepoch','localtime')=date('now','localtime')").fetchone()
-            return dict(today=today,logs=logs,off=c.get('off',[]),channels={n:[state(k).copy() for k in keys] for n,keys in channels.items()})
+            return dict(fetch_order=c.get("fetch_order",extract.PROVIDERS),fetch_off=c.get("fetch_off",[]),today=today,logs=logs,off=c.get('off',[]),channels={n:[state(k).copy() for k in keys] for n,keys in channels.items()})
         if name not in URL: raise ValueError
         off = c.setdefault('off',[])
-        if action=='toggle':
+        if action in ('fetch_first','fetch_toggle'):
+            if name not in extract.PROVIDERS: raise ValueError
+            disabled=c.setdefault('fetch_off',[])
+            if action=='fetch_first': c['fetch_order']=[name]+[n for n in extract.PROVIDERS if n!=name]
+            elif name in disabled: disabled.remove(name)
+            else: disabled.append(name)
+        elif action=='toggle':
             if name in off: off.remove(name)
             else: off.append(name)
         elif action=='first': c['channels']={name:channels[name],**channels}
@@ -188,10 +211,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=65536: raise ValueError
             p = json.loads(self.rfile.read(length))
             if not isinstance(p,dict): raise ValueError
+            if self.path=='/v1/fetch':
+                return self.send(*route(p['url'],operation='fetch'))
             if self.path=='/v1/search':
                 q = p['query'].strip()
                 if not 0<len(q)<=1000: raise ValueError
-                return self.send(*search(q))
+                return self.send(*route(q))
             if self.path=='/refresh':
                 refresh()
                 return self.send(200,{})
