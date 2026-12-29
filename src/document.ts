@@ -172,6 +172,103 @@ function structuredFaq(document: Document): string {
   return answers.join('\n\n');
 }
 
+function stripBbcodeTags(text: string): string {
+  return text.replace(/\[\/?(?:h[1-6]|b|i|u|list|olist|url|img|section|code|quote|p|hr)(?:=[^\]]*|\s[^\]]*)?\]/gi, '');
+}
+
+function bbcodeToMarkdown(text: string, baseUrl: string): string {
+  let out = text.replace(/\r\n?/g, '\n');
+  out = out.replace(/\[url=([^\]]+)\]([\s\S]*?)\[\/url\]/gi, (_match, href: string, label: string) => {
+    const url = resolveLink(href, baseUrl);
+    const clean = collapseText(label);
+    if (!clean) return '';
+    return url ? `[${clean}](${url})` : clean;
+  });
+  out = out.replace(/\[url\]([\s\S]*?)\[\/url\]/gi, (_match, href: string) => {
+    const url = resolveLink(collapseText(href), baseUrl);
+    return url ? `<${url}>` : '';
+  });
+  out = out.replace(/\[img\]([\s\S]*?)\[\/img\]/gi, (_match, src: string) => {
+    const url = resolveLink(collapseText(src), baseUrl);
+    return url ? `![](${url})` : '';
+  });
+  out = out.replace(/\[h([1-6])\]([\s\S]*?)\[\/h\1\]/gi, (_match, level: string, content: string) =>
+    `\n\n${'#'.repeat(Number(level))} ${collapseText(stripBbcodeTags(content))}\n\n`);
+  const renderList = (body: string, ordered: boolean): string => {
+    let index = 0;
+    const items = body.split(/\[\*\]/).map((item) => collapseText(stripBbcodeTags(item))).filter(Boolean);
+    return items.length
+      ? `\n${items.map((item) => `${ordered ? `${++index}.` : '-'} ${item}`).join('\n')}\n`
+      : '';
+  };
+  out = out.replace(/\[olist\]([\s\S]*?)\[\/olist\]/gi, (_match, body: string) => renderList(body, true));
+  out = out.replace(/\[list\]([\s\S]*?)\[\/list\]/gi, (_match, body: string) => renderList(body, false));
+  out = out.replace(/\[b\]/gi, '**').replace(/\[\/b\]/gi, '**');
+  out = out.replace(/\[i\]/gi, '*').replace(/\[\/i\]/gi, '*');
+  out = out.replace(/\[code\]([\s\S]*?)\[\/code\]/gi, (_match, code: string) => `\n\n\`\`\`\n${code.trim()}\n\`\`\`\n\n`);
+  out = out.replace(/\[quote\]([\s\S]*?)\[\/quote\]/gi, (_match, quote: string) => `\n\n> ${collapseText(quote)}\n\n`);
+  out = out.replace(/\[section[^\]]*\]/gi, '').replace(/\[\/section\]/gi, '');
+  out = stripBbcodeTags(out);
+  return normalizeRendered(out);
+}
+
+// Some sites (e.g. Steam Support) ship the FAQ text inside a data-* JSON blob with BBCode content.
+function embeddedFaq(document: Document, baseUrl: string): string {
+  const entries: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: Record<string, unknown>): void => {
+    const raw = value.content;
+    if (typeof raw !== 'string' || raw.trim().length < 40) return;
+    const title = typeof value.title === 'string' ? collapseText(value.title) : '';
+    const markdown = /\[(?:h[1-6]|b|i|list|olist|url|img|section|code|quote)\b/i.test(raw)
+      ? bbcodeToMarkdown(raw, baseUrl)
+      : collapseText(raw);
+    if (!markdown) return;
+    const key = `${title}\n${markdown}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push(title ? `## ${title}\n\n${markdown}` : markdown);
+  };
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const record = value as Record<string, unknown>;
+    if (typeof record.faq_id === 'string' || typeof record.url_code === 'string') add(record);
+    if (record.faqs && typeof record.faqs === 'object') {
+      for (const item of Array.isArray(record.faqs) ? record.faqs : Object.values(record.faqs)) {
+        if (item && typeof item === 'object') add(item as Record<string, unknown>);
+      }
+    }
+    for (const [key, child] of Object.entries(record)) {
+      if (key === 'faqs' && child && typeof child === 'object') continue;
+      if (child && typeof child === 'object') visit(child);
+    }
+  };
+  for (const element of Array.from(document.querySelectorAll('*'))) {
+    for (const attribute of Array.from(element.attributes)) {
+      if (!attribute.name.startsWith('data-')) continue;
+      const value = attribute.value.trim();
+      if (value.length < 200 || (value[0] !== '{' && value[0] !== '[')) continue;
+      try {
+        visit(JSON.parse(value) as unknown);
+      } catch {
+        /* 忽略不是 JSON 的 data 属性 */
+      }
+    }
+  }
+  for (const script of Array.from(document.querySelectorAll('script[type="application/json"]'))) {
+    try {
+      visit(JSON.parse(script.textContent ?? '') as unknown);
+    } catch {
+      /* 忽略损坏的内嵌 JSON */
+    }
+  }
+  return entries.join('\n\n');
+}
+
 function bestDocument(candidates: ExtractedDocument[]): ExtractedDocument | null {
   let best: { doc: ExtractedDocument; quality: TextQuality } | null = null;
   for (const doc of candidates) {
@@ -202,6 +299,11 @@ export function extractHtmlDocument(html: string, url: string): ExtractedDocumen
   const structured = structuredFaq(parseDocument(html, url));
   if (structured) {
     candidates.push({ title: pageTitle, markdown: pageTitle ? `# ${pageTitle}\n\n${structured}` : structured, mode: 'structured' });
+  }
+
+  const embedded = embeddedFaq(parseDocument(html, url), url);
+  if (embedded) {
+    candidates.push({ title: pageTitle, markdown: pageTitle ? `# ${pageTitle}\n\n${embedded}` : embedded, mode: 'structured' });
   }
 
   const fallback = parseDocument(html, url);

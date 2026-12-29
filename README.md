@@ -87,7 +87,7 @@ Content-Type: application/json
 
 公开网页校验失败返回 `400`；失败响应同样包含 `error`、`code`、`retryable`、可选 `retryAfterSeconds` 与 `attempts`（限流 `429`、超时 `504`、其他失败 `503`）。
 常见查询参数允许 `q`、`query`、`search`、`type` 等安全名称与公开搜索词值，敏感或未知参数仍拒绝并返回具体原因。
-当上游只返回导航/页脚、空正文或超时时，网关会用固定公网解析直连页面 HTML，按 Readability 正文、JSON-LD FAQ、可见正文顺序降级提取；日志中的 `provider` 记为 `direct`，`attempts` 追加 `["direct", null, 200]`。正文默认最多 120000 字符，可在设置中调整。
+当上游只返回导航/页脚、空正文或超时时，网关会用固定公网解析直连页面 HTML，按 Readability 正文、JSON-LD FAQ、内嵌 JSON/BBCode FAQ（如 Steam 的 `data-faqstore`）、可见正文顺序降级提取；日志中的 `provider` 记为 `direct`，`attempts` 追加 `["direct", null, 200]`。正文默认最多 120000 字符，可在设置中调整。
 
 ### 兼容别名
 

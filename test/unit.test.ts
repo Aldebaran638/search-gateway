@@ -113,6 +113,38 @@ test('正文提取：Readability 过滤导航页脚，结构化 FAQ 可降级，
   assert.equal(faq.markdown.includes('How do I install the game?'), true);
   assert.equal(faq.markdown.includes('Open your library and choose Install.'), true);
 
+  const faqStore = JSON.stringify({
+    faqs: {
+      '1': {
+        faq_id: '1',
+        url_code: 'TEST-FAQ',
+        title: 'Steam Families User Guide',
+        content: '[h1]Steam Families Feature Overview[/h1]\n[b]Creating a Steam Family:[/b]\n[list]\n[*]Steam Families can contain up to 6 family members.\n[*]Steam Families can be managed via Steam Client, mobile device, or web browser.\n[/list]\n[h2]Frequently asked questions[/h2]\n[h3]Who can be in a Steam Family?[/h3]\nSteam Families is intended for a household of up to 6 close family members. This guide explains the requirements and how access works for every member of the family.\nRead the [url=https://help.steampowered.com/faqs/]support FAQ[/url] for more details.',
+      },
+    },
+  }).replaceAll('"', '&quot;');
+  const steamHtml = `<!doctype html><html><head><title>Steam Support :: Steam Families User Guide &amp; FAQ</title></head><body>
+  <nav><a href="/login">Sign in</a><a href="/">Store</a><a href="/support">Support</a></nav>
+  <div id="application_config" data-faqstore="${faqStore}"></div>
+  <footer><a href="/privacy">Privacy</a></footer></body></html>`;
+  const steam = extractHtmlDocument(steamHtml, 'https://help.steampowered.com/en/faqs/view/054C-3167-DD7F-49D4');
+  assert.ok(steam);
+  assert.equal(steam.mode, 'structured');
+  assert.equal(steam.markdown.includes('Steam Families can contain up to 6 family members.'), true);
+  assert.equal(steam.markdown.includes('[support FAQ](https://help.steampowered.com/faqs/)'), true);
+  assert.equal(steam.markdown.includes('Sign in'), false);
+  assert.equal(steam.markdown.includes('[h1]'), false);
+
+  const learnHtml = `<!doctype html><html><head><title>Microsoft Learn | Example</title></head><body>
+  <header><nav><a href="/">Home</a></nav></header><main><h1>Install the SDK</h1>
+  <p>Run the installer and wait for the package to finish downloading. This paragraph explains the required setup steps in detail.</p>
+  <p>After installation, verify the version command and then continue to the configuration section for the next steps.</p></main>
+  <footer><a href="/privacy">Privacy</a></footer></body></html>`;
+  const learn = extractHtmlDocument(learnHtml, 'https://learn.microsoft.com/example');
+  assert.ok(learn);
+  assert.equal(learn.markdown.includes('Run the installer and wait for the package'), true);
+  assert.equal(learn.markdown.includes('Privacy'), false);
+
   assert.equal(assessMarkdown('[Home](https://example.org)\n[Sign in](https://example.org/login)\n[Privacy](https://example.org/privacy)').shell, true);
   assert.equal(assessMarkdown('A complete article paragraph. '.repeat(20)).shell, false);
 });
