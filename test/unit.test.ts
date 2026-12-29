@@ -260,3 +260,38 @@ test('初始化迁移：先备份配置和旧日志，保留密钥与历史记�
     await harness.close();
   }
 });
+
+test('限流与超时在缺少上游 Retry-After 时使用默认重试窗口', () => {
+  const rate = classifyProviderFailure({
+    op: 'search',
+    error: new Error('rate limited'),
+    warnings: [{ provider: 'brave', code: 'rate_limit', message: 'brave: 429' }],
+    attempts: [{ provider: 'brave', keyId: 'a', status: 429, durationMs: 10 }],
+    defaultRateSeconds: 65,
+    defaultTimeoutSeconds: 45,
+  });
+  assert.equal(rate.code, 'rate_limited');
+  assert.equal(rate.retryAfterSeconds, 65);
+
+  const timeout = classifyProviderFailure({
+    op: 'search',
+    error: new Error('request timed out'),
+    warnings: [{ provider: 'brave', code: 'timeout', message: 'brave: timeout' }],
+    attempts: [{ provider: 'brave', keyId: 'a', status: 0, durationMs: 1000, error: 'This operation was aborted' }],
+    defaultRateSeconds: 65,
+    defaultTimeoutSeconds: 45,
+  });
+  assert.equal(timeout.code, 'timeout');
+  assert.equal(timeout.retryAfterSeconds, 45);
+
+  const headerTimeout = classifyProviderFailure({
+    op: 'search',
+    error: new Error('request timed out'),
+    warnings: [{ provider: 'brave', code: 'timeout', message: 'brave: timeout' }],
+    attempts: [{ provider: 'brave', keyId: 'a', status: 0, durationMs: 1000 }],
+    retryAfterSeconds: 12,
+    defaultRateSeconds: 65,
+    defaultTimeoutSeconds: 45,
+  });
+  assert.equal(headerTimeout.retryAfterSeconds, 12);
+});

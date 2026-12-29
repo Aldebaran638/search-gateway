@@ -244,6 +244,7 @@ test('搜索故障分类：上游暂不可用、超时、配置缺失与查询�
     assert.equal(r.status, 504);
     assert.equal(r.json.code, 'timeout');
     assert.equal(r.json.retryable, true);
+    assert.equal(r.json.retryAfterSeconds, 60);
     assert.equal(r.json.attempts[0][2], 0);
   } finally {
     await timeout.close();

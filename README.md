@@ -65,7 +65,7 @@ Content-Type: application/json
 
 - `attempts` 为 `[渠道, Key 指纹, HTTP 状态码]`，网络异常为 `0`。
 - 查询词去空白后需 1–1000 字；参数无效或上游返回 400 时返回 `400`。
-- 失败响应统一包含 `error`（可读原因）、`code`（机器码）、`retryable`、可选 `retryAfterSeconds` 与 `attempts`；网络失败另带脱敏的 `networkReason`（证书、DNS、拒绝连接、连接重置、代理或兜底），不包含上游地址或凭据。常见状态：参数/上游拒绝 `400`、限流 `429`、超时 `504`、渠道/网络/配置异常 `503`；不会返回渠道名或 Key。上游 429/5xx、超时或其它失败如带有 `Retry-After`，会在可重试响应中返回 `retryAfterSeconds`。
+- 失败响应统一包含 `error`（可读原因）、`code`（机器码）、`retryable`、可选 `retryAfterSeconds` 与 `attempts`；网络失败另带脱敏的 `networkReason`（证书、DNS、拒绝连接、连接重置、代理或兜底），不包含上游地址或凭据。常见状态：参数/上游拒绝 `400`、限流 `429`、超时 `504`、渠道/网络/配置异常 `503`；不会返回渠道名或 Key。上游 429/5xx、超时或其它失败如带有 `Retry-After`，会保留该 `retryAfterSeconds`；限流无响应头时使用限流冷却窗口，超时无响应头时使用网络冷却窗口，保证可重试错误带有明确等待时间。
 
 ### `POST /v1/fetch`
 

@@ -38,6 +38,7 @@ export interface ProviderFailureInput {
   attempts: AttemptRecord[];
   retryAfterSeconds?: number;
   defaultRateSeconds: number;
+  defaultTimeoutSeconds?: number;
   stoppedBy400?: boolean;
 }
 
@@ -159,7 +160,7 @@ export function classifyProviderFailure(input: ProviderFailureInput): FailureInf
       code: 'timeout',
       message: fetch ? '网页读取超时' : '搜索超时',
       retryable: true,
-      ...retryAfter,
+      retryAfterSeconds: input.retryAfterSeconds ?? input.defaultTimeoutSeconds ?? input.defaultRateSeconds,
     };
   }
   if (codes.has('network') || statuses.has(0) || input.attempts.some((attempt) => attempt.status === 0)) {

@@ -410,6 +410,7 @@ export class GatewayEngine {
       attempts: context.attempts,
       retryAfterSeconds: context.retryAfterSeconds,
       defaultRateSeconds: config.settings.cooldownRateSeconds,
+      defaultTimeoutSeconds: config.settings.cooldownNetworkSeconds,
       stoppedBy400: context.stoppedBy400,
     });
     const status = failureStatus(failure.code);
@@ -598,6 +599,7 @@ export class GatewayEngine {
           attempts: upstreamAttempts,
           retryAfterSeconds: context.retryAfterSeconds,
           defaultRateSeconds: config.settings.cooldownRateSeconds,
+          defaultTimeoutSeconds: config.settings.cooldownNetworkSeconds,
         });
     const status = failureStatus(failure.code);
     const detail = response ? '正文为空' : errorMessage(error ?? '正文为空');
