@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-要求 Node.js ≥ 22.18（使用 Node 内置 TypeScript 类型剥离与 `node:sqlite`）。
+要求 Node.js ≥ 22.19（使用 Node 内置 TypeScript 类型剥离与 `node:sqlite`）。
 
 ```bash
 npm ci
@@ -17,6 +17,7 @@ npm run typecheck
 - 配置文件：`~/.config/search-gateway/config.json`（权限 `0600`，包含网关令牌与上游密钥，请勿公开或提交）
 - 持久化数据库：`~/.config/search-gateway/gateway.sqlite`（SQLite，保存请求日志、Key 状态、额度快照、缓存）
 - 环境变量：`SEARCH_GATEWAY_HOST`（默认 `127.0.0.1`）、`SEARCH_GATEWAY_PORT`（默认 `4785`）、`SEARCH_GATEWAY_NO_SYNC=1`（禁用后台额度同步，测试/维护用）
+- 搜索服务商请求自动遵循 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`（兼容小写变量），支持代理连接；未设置代理时直连。网页直连抓取降级不使用该代理，继续做公网地址校验。
 
 首次启动时若已有旧版 `config.json` / `logs.sqlite`，会先完整备份到 `~/.config/search-gateway/backups/migration-<时间>/`，再创建新数据库并导入旧日志；旧 `logs.sqlite` 原样保留。现有网关令牌、渠道密钥、`exa_service`、渠道顺序与开关均继续沿用。
 
@@ -64,7 +65,7 @@ Content-Type: application/json
 
 - `attempts` 为 `[渠道, Key 指纹, HTTP 状态码]`，网络异常为 `0`。
 - 查询词去空白后需 1–1000 字；参数无效或上游返回 400 时返回 `400`。
-- 失败响应统一包含 `error`（可读原因）、`code`（机器码）、`retryable`、可选 `retryAfterSeconds` 与 `attempts`。常见状态：参数/上游拒绝 `400`、限流 `429`、超时 `504`、渠道/网络/配置异常 `503`；不会返回渠道名或 Key。
+- 失败响应统一包含 `error`（可读原因）、`code`（机器码）、`retryable`、可选 `retryAfterSeconds` 与 `attempts`；网络失败另带脱敏的 `networkReason`（证书、DNS、拒绝连接、连接重置、代理或兜底），不包含上游地址或凭据。常见状态：参数/上游拒绝 `400`、限流 `429`、超时 `504`、渠道/网络/配置异常 `503`；不会返回渠道名或 Key。
 
 ### `POST /v1/fetch`
 
@@ -162,7 +163,8 @@ python3 ~/.pi/agent/skills/minimalist-frontend-ui/scripts/check_motion.py public
 `npm test` 会为每个用例创建临时配置目录与本地模拟上游 HTTP 服务，覆盖：
 
 - 配置与旧日志迁移前备份、密钥/令牌保留、旧日志导入
-- 搜索多渠道故障切换、多 Key 最近最少使用轮换、冷却跳过、400 停止、503 错误
+- 搜索多渠道故障切换、多 Key 最近最少使用轮换、冷却跳过、400 停止、503 错误与网络故障分类
+- 服务商代理环境（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）、无代理直连与 CONNECT 隧道
 - 抓取公开 URL/私网 DNS 拒绝、空正文回退、Markdown 清洗、缓存命中、分页、关键词定位
 - 官方额度/共享额度去重/本地估算/未知额度、调用后更新与手动刷新
 - 管理接口鉴权、渠道排序与开关、密钥导入删除、日志分页筛选、设置校验、缓存清理、调试接口

@@ -1,5 +1,6 @@
 import { configHome } from './config.ts';
 import { createGatewayHttpServer } from './http.ts';
+import { providerTransport } from './provider-transport.ts';
 import { GatewayService } from './service.ts';
 
 process.umask(0o077);
@@ -13,7 +14,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 const home = configHome();
 const autoSync = process.env.SEARCH_GATEWAY_NO_SYNC !== '1';
-const service = new GatewayService({ home, autoSync });
+const transport = providerTransport();
+const service = new GatewayService({ home, autoSync, fetchImpl: transport.fetchImpl });
 if (autoSync) service.startSyncLoop();
 const server = createGatewayHttpServer(service);
 
@@ -23,7 +25,7 @@ function shutdown(): void {
   closing = true;
   server.close(() => {
     service.stop();
-    process.exit(0);
+    void transport.close().finally(() => process.exit(0));
   });
   setTimeout(() => {
     service.stop();

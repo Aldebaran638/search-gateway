@@ -15,11 +15,20 @@ export type FailureCode =
   | 'empty_content'
   | 'service_unavailable';
 
+export type NetworkReason =
+  | 'tls_error'
+  | 'dns_error'
+  | 'connection_refused'
+  | 'connection_reset'
+  | 'proxy_error'
+  | 'other';
+
 export interface FailureInfo {
   code: FailureCode;
   message: string;
   retryable: boolean;
   retryAfterSeconds?: number;
+  networkReason?: NetworkReason;
 }
 
 export interface ProviderFailureInput {
@@ -50,6 +59,7 @@ export function publicFailureBody(
     code: failure.code,
     retryable: failure.retryable,
     ...(failure.retryAfterSeconds !== undefined ? { retryAfterSeconds: failure.retryAfterSeconds } : {}),
+    ...(failure.networkReason !== undefined ? { networkReason: failure.networkReason } : {}),
     attempts,
   };
 }
@@ -57,6 +67,35 @@ export function publicFailureBody(
 function allCodes(codes: Set<string>, wanted: string): boolean {
   return codes.size > 0 && [...codes].every((code) => code === wanted);
 }
+
+const TLS_CODES = /SELF_SIGNED_CERT|CERT_|ERR_TLS|EPROTO/i;
+const DNS_CODES = /ENOTFOUND|EAI_AGAIN/i;
+const PROXY_CODES = /UND_ERR_PRX_|PROXY_/i;
+const RESET_CODES = /ECONNRESET|UND_ERR_SOCKET|UND_ERR_CLOSED|EPIPE/i;
+const REFUSED_CODES = /ECONNREFUSED/i;
+
+function networkReasonOf(text: string): NetworkReason {
+  if (PROXY_CODES.test(text)) return 'proxy_error';
+  if (TLS_CODES.test(text)) return 'tls_error';
+  if (DNS_CODES.test(text)) return 'dns_error';
+  if (REFUSED_CODES.test(text)) return 'connection_refused';
+  if (RESET_CODES.test(text)) return 'connection_reset';
+  return 'other';
+}
+
+function networkReason(messages: string[]): NetworkReason {
+  const reasons = new Set(messages.map(networkReasonOf).filter((reason) => reason !== 'other'));
+  return reasons.size === 1 ? [...reasons][0] : 'other';
+}
+
+const NETWORK_MESSAGES: Record<NetworkReason, string> = {
+  tls_error: '搜索网络异常：HTTPS 证书校验失败',
+  dns_error: '搜索网络异常：域名解析失败',
+  connection_refused: '搜索网络异常：连接被拒绝',
+  connection_reset: '搜索网络异常：连接被重置',
+  proxy_error: '搜索网络异常：代理连接失败',
+  other: '搜索网络异常',
+};
 
 export function classifyProviderFailure(input: ProviderFailureInput): FailureInfo {
   const codes = new Set(input.warnings.map((warning) => warning.code));
@@ -121,11 +160,14 @@ export function classifyProviderFailure(input: ProviderFailureInput): FailureInf
       retryable: true,
     };
   }
-  if (codes.has('network') || statuses.has(0)) {
+  if (codes.has('network') || statuses.has(0) || input.attempts.some((attempt) => attempt.status === 0)) {
+    const reason = networkReason(input.attempts.flatMap((attempt) => (attempt.error ? [attempt.error] : [])));
+    const base = fetch ? '网页读取网络异常' : '搜索网络异常';
     return {
       code: 'network',
-      message: fetch ? '网页读取网络异常' : '搜索网络异常',
+      message: reason === 'other' ? base : `${base}：${NETWORK_MESSAGES[reason].split('：')[1]}`,
       retryable: true,
+      networkReason: reason,
     };
   }
   if (codes.has('auth')) {

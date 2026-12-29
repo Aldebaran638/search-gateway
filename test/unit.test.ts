@@ -6,7 +6,43 @@ import { DatabaseSync } from 'node:sqlite';
 import { assessMarkdown, extractHtmlDocument } from '../src/document.ts';
 import { checkPublicUrlSyntax, isPublicIp, PublicUrlError, assertPublicUrl } from '../src/security.ts';
 import { keyFingerprint } from '../src/keys.ts';
+import { classifyProviderFailure } from '../src/failure.ts';
 import { startGateway } from './helpers.ts';
+
+test('网络故障分类保留脱敏原因，不暴露上游地址或凭据', () => {
+  const cases = [
+    ['fetch failed (SELF_SIGNED_CERT_IN_CHAIN)', 'tls_error', 'HTTPS 证书校验失败'],
+    ['fetch failed (ENOTFOUND)', 'dns_error', '域名解析失败'],
+    ['fetch failed (ECONNREFUSED)', 'connection_refused', '连接被拒绝'],
+    ['fetch failed (UND_ERR_SOCKET)', 'connection_reset', '连接被重置'],
+    ['fetch failed (UND_ERR_PRX_CONN)', 'proxy_error', '代理连接失败'],
+  ] as const;
+  for (const [message, networkReason, label] of cases) {
+    const failure = classifyProviderFailure({
+      op: 'search',
+      error: new Error('All search providers failed'),
+      warnings: [],
+      attempts: [{ provider: 'brave', keyId: 'fingerprint', status: 0, durationMs: 1, error: message }],
+      defaultRateSeconds: 30,
+    });
+    assert.equal(failure.code, 'network');
+    assert.equal(failure.networkReason, networkReason);
+    assert.ok(failure.message.includes(label));
+    assert.ok(!failure.message.includes('https://'));
+  }
+  const mixed = classifyProviderFailure({
+    op: 'search',
+    error: null,
+    warnings: [],
+    attempts: [
+      { provider: 'brave', keyId: 'a', status: 0, durationMs: 1, error: 'fetch failed (ENOTFOUND)' },
+      { provider: 'exa', keyId: 'b', status: 0, durationMs: 1, error: 'fetch failed (ECONNREFUSED)' },
+    ],
+    defaultRateSeconds: 30,
+  });
+  assert.equal(mixed.networkReason, 'other');
+  assert.equal(mixed.message, '搜索网络异常');
+});
 
 test('公开网址校验：拒绝内网、凭据、敏感参数与非标准端口', async () => {
   const rejected = [

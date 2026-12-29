@@ -97,7 +97,16 @@ function tuples(attempts: AttemptRecord[]): [string, string | null, number][] {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && code) {
+      return message.includes(code) ? message : `${message} (${code})`;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return message;
 }
 
 function providerEnabled(config: GatewayConfig, name: string, op: 'search' | 'fetch'): boolean {

@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Personal TypeScript web gateway powered by the search2ai Core SDK.",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.19"
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.ts",
@@ -16,7 +16,8 @@
   "dependencies": {
     "@mozilla/readability": "0.6.0",
     "jsdom": "31.3.0",
-    "search2ai": "0.3.2"
+    "search2ai": "0.3.2",
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@types/jsdom": "30.0.0",

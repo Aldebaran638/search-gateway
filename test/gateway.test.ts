@@ -151,8 +151,10 @@ test('搜索错误处理：上游 400 返回 400，网络异常返回 503，未�
   try {
     const r = await harnessOutage.call('/v1/search', { query: 'network down' });
     assert.equal(r.status, 503);
-    assert.equal(r.json.error, '搜索网络异常');
+    assert.match(r.json.error, /^搜索网络异常/);
     assert.equal(r.json.code, 'network');
+    assert.equal(typeof r.json.networkReason, 'string');
+    assert.notEqual(r.json.networkReason, 'other');
     assert.equal(r.json.retryable, true);
     assert.equal(r.json.attempts.length, 1);
     assert.equal(r.json.attempts[0][2], 0);
