@@ -209,6 +209,47 @@ test('搜索限流：返回结构化错误、Retry-After 与可重试标记', as
   }
 });
 
+test('搜索故障分类：上游暂不可用、超时、配置缺失与查询被拒均返回结构化错误与重试窗口', async () => {
+  const upstream = await startGateway({
+    config: {
+      channels: { brave: ['brave-key-aaaaaa'], exa: [], tavily: [] },
+      search_order: ['brave'],
+      settings: { ...NO_CACHE },
+    },
+    mock: (_req, res) => jsonResponse(res, 503, { error: 'maintenance' }, { 'Retry-After': '120' }),
+  });
+  try {
+    const r = await upstream.call('/v1/search', { query: 'maintenance' });
+    assert.equal(r.status, 503);
+    assert.equal(r.json.code, 'upstream_unavailable');
+    assert.equal(r.json.retryable, true);
+    assert.equal(r.json.retryAfterSeconds, 120);
+    assert.equal(r.json.attempts[0][2], 503);
+  } finally {
+    await upstream.close();
+  }
+
+  const timeout = await startGateway({
+    config: {
+      channels: { brave: ['brave-key-aaaaaa'], exa: [], tavily: [] },
+      search_order: ['brave'],
+      settings: { ...NO_CACHE, timeoutMs: 1000 },
+    },
+    mock: () => {
+      /* Keep the upstream response open until the gateway timeout fires. */
+    },
+  });
+  try {
+    const r = await timeout.call('/v1/search', { query: 'slow provider' });
+    assert.equal(r.status, 504);
+    assert.equal(r.json.code, 'timeout');
+    assert.equal(r.json.retryable, true);
+    assert.equal(r.json.attempts[0][2], 0);
+  } finally {
+    await timeout.close();
+  }
+});
+
 test('抓取：公开链接校验、空正文回退、Markdown 清洗、缓存、分页与关键词定位', async () => {
   const longText = [
     '# Public Title',

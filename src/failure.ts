@@ -145,6 +145,7 @@ export function classifyProviderFailure(input: ProviderFailureInput): FailureInf
       retryable: false,
     };
   }
+  const retryAfter = input.retryAfterSeconds !== undefined ? { retryAfterSeconds: input.retryAfterSeconds } : {};
   if (codes.has('rate_limit') || statuses.has(429) || statuses.has(432) || statuses.has(402)) {
     return {
       code: 'rate_limited',
@@ -158,6 +159,7 @@ export function classifyProviderFailure(input: ProviderFailureInput): FailureInf
       code: 'timeout',
       message: fetch ? '网页读取超时' : '搜索超时',
       retryable: true,
+      ...retryAfter,
     };
   }
   if (codes.has('network') || statuses.has(0) || input.attempts.some((attempt) => attempt.status === 0)) {
@@ -187,13 +189,15 @@ export function classifyProviderFailure(input: ProviderFailureInput): FailureInf
   if (codes.has('upstream') || [...statuses].some((status) => status >= 500)) {
     return {
       code: 'upstream_unavailable',
-      message: fetch ? '网页读取上游服务异常' : '搜索上游服务异常',
+      message: fetch ? '网页读取上游服务暂不可用' : '搜索上游服务暂不可用',
       retryable: true,
+      ...retryAfter,
     };
   }
   return {
     code: 'service_unavailable',
     message: fetch ? '网页暂时无法读取' : '搜索服务暂时不可用',
     retryable: true,
+    ...retryAfter,
   };
 }
