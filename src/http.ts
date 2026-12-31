@@ -101,14 +101,31 @@ export function createGatewayHttpServer(service: GatewayService): Server {
       sendHtml(res, 200, html);
       return;
     }
-    if (method !== 'POST') {
-      sendJson(res, 404, {});
+    if (method === 'GET' && path === '/healthz') {
+      sendJson(res, 200, { ok: true });
       return;
     }
-    if (!bearerMatches(req.headers.authorization, service.getConfig().token)) {
-      sendJson(res, 401, {});
+    if (method === 'POST' && path === '/invoke') {
+      if (!bearerMatches(req.headers.authorization, service.getConfig().token)) { sendJson(res, 401, {}); return; }
+      try {
+        const body = await readJsonBody(req);
+        const input = body.input && typeof body.input === 'object' && !Array.isArray(body.input) ? body.input as Record<string, unknown> : {};
+        if (body.tool === 'reading_settings') {
+          const settingsInput = body.input && typeof body.input === 'object' && !Array.isArray(body.input) ? body.input as Record<string, unknown> : {};
+          const settings = settingsInput.op === 'save' ? service.saveReadingSettings(settingsInput.settings) : service.readingSettings();
+          sendJson(res, 200, { status: 200, body: settings });
+          return;
+        }
+        const result = body.tool === 'web_search' || body.tool === 'web-search' ? await service.executeSearch(input.query) : body.tool === 'web_fetch' || body.tool === 'web-fetch' ? await service.executeFetch(input.url, {
+          page: parseOptionalNumber(input.page), pageSize: parseOptionalNumber(input.page_size ?? input.pageSize), keyword: parseOptionalString(input.keyword),
+        }) : undefined;
+        if (!result) { sendJson(res, 404, {}); return; }
+        sendJson(res, 200, { status: result.status, body: result.body });
+      } catch (error) { sendJson(res, error instanceof ApiError ? error.status : 500, {}); }
       return;
     }
+    if (method !== 'POST') { sendJson(res, 404, {}); return; }
+    if (!bearerMatches(req.headers.authorization, service.getConfig().token)) { sendJson(res, 401, {}); return; }
     const admin = isAdminPath(path);
     let body: Record<string, unknown>;
     try {

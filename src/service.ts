@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   configHome,
   configPath,
@@ -20,6 +22,22 @@ import {
 import { QuotaSyncer } from './quota.ts';
 import type { DnsLookup } from './security.ts';
 
+export interface ReadingSettings {
+  enabled: boolean;
+  model: string;
+  auto: boolean;
+  threshold: number;
+}
+
+const DEFAULT_READING: ReadingSettings = { enabled: false, model: '', auto: false, threshold: 12000 };
+
+function normalizeReading(input: unknown): ReadingSettings {
+  const raw = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+  const enabled = raw.enabled === true;
+  const model = typeof raw.model === 'string' && raw.model.length <= 512 && (!enabled || /^[^\s/]+\/\S+$/.test(raw.model)) ? raw.model : '';
+  const threshold = typeof raw.threshold === 'number' && Number.isInteger(raw.threshold) ? Math.min(120000, Math.max(1000, raw.threshold)) : DEFAULT_READING.threshold;
+  return { enabled: enabled && Boolean(model), model, auto: raw.auto === true, threshold };
+}
 export class ApiError extends Error {
   readonly status: number;
 
@@ -167,6 +185,21 @@ export class GatewayService {
   getConfig(): GatewayConfig {
     return this.config;
   }
+
+  readingSettings(): ReadingSettings {
+    try { return normalizeReading(JSON.parse(readFileSync(join(this.home, 'reading-settings.json'), 'utf8'))); } catch { return DEFAULT_READING; }
+  }
+
+  saveReadingSettings(input: unknown): ReadingSettings {
+    const settings = normalizeReading(input);
+    mkdirSync(this.home, { recursive: true, mode: 0o700 });
+    const file = join(this.home, 'reading-settings.json');
+    writeFileSync(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
+    renameSync(`${file}.tmp`, file);
+    return settings;
+  }
+
+
 
   private commitConfig(next: GatewayConfig): GatewayConfig {
     const normalized = normalizeConfig(next, { keepToken: next.token });

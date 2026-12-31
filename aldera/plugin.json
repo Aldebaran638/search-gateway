@@ -1,0 +1,24 @@
+{
+  "id": "search",
+  "publisher": "aldebaran",
+  "name": "搜索与网页阅读",
+  "version": "1.0.0",
+  "protocol": { "min": 1, "max": 1 },
+  "dependencies": [],
+  "service": {
+    "kind": "service",
+    "mode": "external",
+    "transport": "http",
+    "realtime": false,
+    "credentialRef": "gateway-token",
+    "health": "/healthz",
+    "runtime": "remote"
+  },
+  "data": { "version": 1 },
+  "entries": [],
+  "tools": [
+    { "id": "web-search", "description": "Search the public web by keywords.", "effect": "read", "permissions": ["network:request"] },
+    { "id": "web-fetch", "description": "Read public web pages and optionally extract with the platform model.", "effect": "read", "permissions": ["network:request"] }
+  ],
+  "permissions": ["network:request"]
+}

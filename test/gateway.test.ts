@@ -470,3 +470,22 @@ test('抓取顺序与搜索顺序独立配置', async () => {
     await harness.close();
   }
 });
+
+test('插件 invoke 适配器鉴权并保留搜索/抓取状态码', async () => {
+  const harness = await startGateway({ config: { channels: { brave: [], exa: [], tavily: [] } } });
+  try {
+    const health = await fetch(`${harness.baseUrl}/healthz`);
+    assert.equal(health.status, 200);
+    const unauthorized = await harness.call('/invoke', { tool: 'web_search', input: { query: 'x' } }, 'wrong-token');
+    assert.equal(unauthorized.status, 401);
+    const invalid = await harness.call('/invoke', { tool: 'unknown', input: {} });
+    assert.equal(invalid.status, 404);
+    const settings = await harness.call('/invoke', { tool: 'reading_settings', input: { op: 'save', settings: { enabled: true, model: 'local/example', auto: true, threshold: 1000 } } });
+    assert.equal(settings.status, 200);
+    assert.deepEqual(settings.json.body, { enabled: true, model: 'local/example', auto: true, threshold: 1000 });
+    const loaded = await harness.call('/invoke', { tool: 'reading_settings', input: { op: 'get' } });
+    assert.deepEqual(loaded.json.body, settings.json.body);
+  } finally {
+    await harness.close();
+  }
+});
