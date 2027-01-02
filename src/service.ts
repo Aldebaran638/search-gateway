@@ -12,7 +12,8 @@ import {
   type GatewaySettings,
 } from './config.ts';
 import { GatewayDb, type AttemptUsageRow, type LogRow } from './db.ts';
-import { GatewayEngine, type ExecMeta, type ExecResult, type HtmlFetch } from './engine.ts';
+import { FreeSearch } from './free-search.ts';
+import { GatewayEngine, type FetchOptions, type ExecMeta, type ExecResult, type HtmlFetch } from './engine.ts';
 import { KeyManager, keyFingerprint } from './keys.ts';
 import {
   listProviderDefinitions,
@@ -125,6 +126,7 @@ export class GatewayService {
   private readonly keys: KeyManager;
   private readonly quota: QuotaSyncer;
   private readonly engine: GatewayEngine;
+  private readonly free: FreeSearch;
   private readonly autoSync: boolean;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -144,6 +146,7 @@ export class GatewayService {
     this.keys = new KeyManager(this.db, this.now);
     this.keys.syncConfig(this.config);
     this.quota = new QuotaSyncer(this.db, () => this.config, this.keys, options.fetchImpl, this.now);
+    this.free = new FreeSearch(options.fetchImpl ?? fetch, this.keys);
     this.engine = new GatewayEngine({
       db: this.db,
       getConfig: () => this.config,
@@ -226,7 +229,11 @@ export class GatewayService {
     return this.engine.executeSearch(query);
   }
 
-  executeFetch(url: unknown, options: { page?: number; pageSize?: number; keyword?: string } = {}) {
+  freeSearch(query: unknown, signal: AbortSignal) {
+    return this.free.run(query, this.config, signal);
+  }
+
+  executeFetch(url: unknown, options: FetchOptions = {}) {
     return this.engine.executeFetch(url, options);
   }
 

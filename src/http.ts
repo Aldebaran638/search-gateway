@@ -102,7 +102,7 @@ export function createGatewayHttpServer(service: GatewayService): Server {
       return;
     }
     if (method === 'GET' && path === '/healthz') {
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, pluginVersion: '1.1.0' });
       return;
     }
     if (method === 'POST' && path === '/invoke') {
@@ -114,6 +114,15 @@ export function createGatewayHttpServer(service: GatewayService): Server {
           const settingsInput = body.input && typeof body.input === 'object' && !Array.isArray(body.input) ? body.input as Record<string, unknown> : {};
           const settings = settingsInput.op === 'save' ? service.saveReadingSettings(settingsInput.settings) : service.readingSettings();
           sendJson(res, 200, { status: 200, body: settings });
+          return;
+        }
+        // Distinct wire names prevent a stale gateway from silently falling back to metered APIs.
+        const controller = new AbortController();
+        res.once('close', () => controller.abort());
+        if (body.tool === 'free-web-search' || body.tool === 'free-web-fetch') {
+          const result = body.tool === 'free-web-search' ? await service.freeSearch(input.query, controller.signal)
+            : await service.executeFetch(input.url, { directOnly:true, signal:controller.signal });
+          sendJson(res, 200, {status:result.status,body:result.body});
           return;
         }
         const result = body.tool === 'web_search' || body.tool === 'web-search' ? await service.executeSearch(input.query) : body.tool === 'web_fetch' || body.tool === 'web-fetch' ? await service.executeFetch(input.url, {

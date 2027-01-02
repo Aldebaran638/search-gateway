@@ -5,7 +5,7 @@ import type { GatewayConfig } from './config.ts';
 import type { AttemptRecord, GatewayDb } from './db.ts';
 import { fetchPublicHtml } from './direct-fetch.ts';
 import { assessMarkdown, extractHtmlDocument } from './document.ts';
-import { classifyProviderFailure, failureStatus, publicFailureBody, type FailureCode, type FailureInfo } from './failure.ts';
+import { directFailure, classifyProviderFailure, failureStatus, publicFailureBody, type FailureCode, type FailureInfo } from './failure.ts';
 import { parseRetryAfterSeconds, type KeyManager } from './keys.ts';
 import { cleanMarkdown, findKeywordMatches, paginateMarkdown, type KeywordMatch, type PageInfo } from './markdown.ts';
 import {
@@ -69,6 +69,8 @@ export interface ExecResult {
 }
 
 export interface FetchOptions {
+  directOnly?: boolean;
+  signal?: AbortSignal;
   page?: number;
   pageSize?: number;
   keyword?: string;
@@ -486,7 +488,9 @@ export class GatewayEngine {
     }
     let url: string;
     try {
-      url = await assertPublicUrl(urlInput, this.lookup);
+      // Document anchors are local navigation, never part of a public HTTP request. Keep hash routes blocked.
+      const targetUrl = typeof urlInput === 'string' && urlInput.length <= 4096 ? urlInput.replace(/#[a-zA-Z][a-zA-Z0-9_-]{0,127}$/, '') : urlInput;
+      url = await assertPublicUrl(targetUrl, this.lookup);
     } catch (caught) {
       const message = caught instanceof PublicUrlError ? caught.message : '公开网页校验失败';
       return invalid('blocked_url', message);
@@ -501,45 +505,52 @@ export class GatewayEngine {
     let response: CrawlResponse | null = null;
     let error: unknown = null;
     let warnings: ProviderWarning[] = [];
-    try {
-      response = await this.requestContext.run(context, () =>
-        this.gateway.crawl({ url }, { signal: controller.signal }),
-      );
-      warnings = response.warnings ?? [];
-    } catch (caught) {
-      error = caught;
-      if (caught instanceof GatewayError) warnings = caught.warnings;
+    if (!options.directOnly) {
+      try {
+        response = await this.requestContext.run(context, () =>
+          this.gateway.crawl({ url }, { signal: controller.signal }),
+        );
+        warnings = response.warnings ?? [];
+      } catch (caught) {
+        error = caught;
+        if (caught instanceof GatewayError) warnings = caught.warnings;
+      }
     }
-    const durationMs = Math.max(0, this.now() - started);
     const target = url.split('?')[0];
     const upstreamAttempts = context.attempts.slice();
     let markdown = response ? cleanMarkdown(response.content ?? '', config.settings.maxMarkdownChars) : '';
     let provider = response?.provider || null;
     let cached = response?.cached === true;
-
-    // Providers sometimes return only navigation/footer or time out on public pages.
-    // Fall back to a direct, DNS-pinned HTML fetch and Readability-style extraction.
+    let directError: FailureInfo | undefined;
     if (!markdown || assessMarkdown(markdown).shell) {
-      let directMarkdown = '';
-      try {
-        const html = await this.htmlFetch(url, controller.signal);
-        const extracted = extractHtmlDocument(html, url);
-        if (extracted) directMarkdown = cleanMarkdown(extracted.markdown, config.settings.maxMarkdownChars);
-      } catch {
-        /* 直连只做降级，失败时保留上游结果或原始错误 */
-      }
-      if (directMarkdown) {
-        const directScore = assessMarkdown(directMarkdown).score;
-        const providerScore = markdown ? assessMarkdown(markdown).score : -1;
-        if (!markdown || directScore > providerScore) {
-          context.attempts.push({ provider: 'direct', keyId: null, status: 200, durationMs: 0 });
-          markdown = directMarkdown;
-          provider = 'direct';
-          cached = false;
+      const begin = this.now();
+      const key = `direct:${config.settings.maxMarkdownChars}:${url}`;
+      const ttl = config.settings.cacheFetchTtlSeconds;
+      let direct = ttl > 0 ? this.db.cacheGet(key, begin) : null;
+      const hit = !!direct;
+      if (!direct) {
+        try {
+          const html = await this.htmlFetch(url, options.signal ?? controller.signal);
+          const extracted = extractHtmlDocument(html, url);
+          if (extracted) direct = cleanMarkdown(extracted.markdown, config.settings.maxMarkdownChars);
+          if (!direct || (assessMarkdown(direct).shell && !direct.split('\n').some(line => line.length >= 80 && !line.includes('](')))) {
+            directError = {code:'empty_content',message:'仅获得导航或短文本，建议浏览器读取',retryable:false};
+          } else if (ttl > 0) this.db.cacheSet(key, direct, ttl, this.now());
+        } catch (caught) {
+          directError = caught instanceof PublicUrlError ? {code:'blocked_url',message:'地址被拒绝',retryable:false} : directFailure(errorMessage(caught));
         }
       }
+      if (direct && (!markdown || assessMarkdown(direct).score > assessMarkdown(markdown).score)) {
+        markdown = direct;
+        provider = 'direct';
+        cached = hit;
+      }
+      if (provider === 'direct' || options.directOnly) {
+        context.attempts.push({ provider: 'direct', keyId: null, status: directError ? failureStatus(directError.code) : 200, durationMs: this.now()-begin });
+      }
     }
-
+    const durationMs = Math.max(0, this.now() - started);
+    if (options.directOnly && directError) markdown = '';
     if (markdown) {
       const body: Record<string, unknown> = {};
       let pageInfo: PageInfo | undefined;
@@ -590,7 +601,7 @@ export class GatewayEngine {
         body,
       };
     }
-    const failure: FailureInfo = response
+    const failure: FailureInfo = directError && !response && !upstreamAttempts.length ? directError : response
       ? { code: 'empty_content', message: '未提取到网页正文', retryable: false }
       : classifyProviderFailure({
           op: 'fetch',
@@ -602,7 +613,7 @@ export class GatewayEngine {
           defaultTimeoutSeconds: config.settings.cooldownNetworkSeconds,
         });
     const status = failureStatus(failure.code);
-    const detail = response ? '正文为空' : errorMessage(error ?? '正文为空');
+    const detail = failure.message;
     const lastProvider = context.attempts.length ? context.attempts[context.attempts.length - 1].provider : null;
     const logId = this.log({
       ts: this.now(),

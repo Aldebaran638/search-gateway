@@ -1,0 +1,18 @@
+{
+  "id": "searxng",
+  "publisher": "aldebaran",
+  "name": "SearXNG",
+  "version": "1.0.0",
+  "protocol": { "min": 1, "max": 1 },
+  "dependencies": [],
+  "service": {
+    "kind": "service", "mode": "external", "transport": "http", "realtime": false,
+    "credentialRef": "gateway-token", "health": "/healthz", "runtime": "remote"
+  },
+  "data": { "version": 1 },
+  "entries": [],
+  "tools": [
+    { "id": "web-search", "description": "Search public sources through the self-hosted SearXNG instance.", "effect": "read", "permissions": ["network:request"] }
+  ],
+  "permissions": ["network:request"]
+}

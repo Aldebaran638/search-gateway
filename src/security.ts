@@ -150,7 +150,7 @@ export function checkPublicUrlSyntax(value: unknown): string {
       if (index <= 0) throw new PublicUrlError('查询参数格式无效');
       const name = decodeComponent(part.slice(0, index));
       const val = decodeComponent(part.slice(index + 1));
-      if (!ALLOWED_QUERY_NAMES.has(name)) throw new PublicUrlError(`不允许的查询参数：${name}`);
+      if (!(name === 'locale' && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(val)) && !ALLOWED_QUERY_NAMES.has(name)) throw new PublicUrlError(`不允许的查询参数：${name}`);
       if (!QUERY_VALUE.test(val)) throw new PublicUrlError(`查询参数值无效：${name}`);
     }
   }

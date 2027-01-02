@@ -12,6 +12,7 @@ export type FailureCode =
   | 'timeout'
   | 'network'
   | 'upstream_unavailable'
+  | 'not_found'
   | 'empty_content'
   | 'service_unavailable';
 
@@ -46,6 +47,7 @@ export function failureStatus(code: FailureCode): number {
   if (code === 'invalid_query' || code === 'invalid_request' || code === 'blocked_url' || code === 'upstream_rejected') {
     return 400;
   }
+  if (code === 'not_found') return 404;
   if (code === 'rate_limited') return 429;
   if (code === 'timeout') return 504;
   return 503;
@@ -201,4 +203,13 @@ export function classifyProviderFailure(input: ProviderFailureInput): FailureInf
     retryable: true,
     ...retryAfter,
   };
+}
+
+export function directFailure(message: string): FailureInfo {
+  if (/aborted|timeout|timed out/i.test(message)) return {code:'timeout',message:'网页请求超时',retryable:true};
+  if (/^HTTP 404/.test(message)) return {code:'not_found',message:'网页不存在',retryable:false};
+  if (/^HTTP 429/.test(message)) return {code:'rate_limited',message:'网页请求过于频繁',retryable:true};
+  if (/^HTTP 4|目标不是网页文本|页面内容过大/.test(message)) return {code:'upstream_rejected',message:'目标拒绝或不是可读取的网页',retryable:false};
+  const reason = networkReasonOf(message);
+  return {code:'network',message:'网页读取网络异常',networkReason:reason,retryable:reason!=='tls_error'};
 }

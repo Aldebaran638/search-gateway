@@ -2,7 +2,7 @@
   "id": "search",
   "publisher": "aldebaran",
   "name": "搜索与网页阅读",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "protocol": { "min": 1, "max": 1 },
   "dependencies": [],
   "service": {
